@@ -24,11 +24,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,8 +41,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,8 +56,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -60,6 +67,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.spanishsrs.app.SpanishSrsApp
 import com.spanishsrs.app.data.db.CardEntity
+import com.spanishsrs.app.data.db.DailyArticleEntity
 import com.spanishsrs.app.data.prefs.GatePreferences
 import com.spanishsrs.app.data.repository.SrsRepository
 import com.spanishsrs.app.domain.srs.GatePolicy
@@ -85,6 +93,9 @@ class MainActivity : ComponentActivity() {
 
                 var selectedTab by remember { mutableIntStateOf(0) }
                 var showQuickAdd by remember { mutableStateOf(false) }
+                var showArticleReader by remember { mutableStateOf(false) }
+                var articleLoading by remember { mutableStateOf(false) }
+                var articleError by remember { mutableStateOf<String?>(null) }
                 var resumeTick by remember { mutableIntStateOf(0) }
                 var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
                 var hasNotifPerm by remember {
@@ -124,6 +135,26 @@ class MainActivity : ComponentActivity() {
                 }.collectAsState(
                     initial = SrsRepository.DashboardStats(0, 0, 0, 0, 0, 0)
                 )
+                val todayStudyDateKey = remember(resumeTick) {
+                    app.repository.currentStudyDateKey(System.currentTimeMillis())
+                }
+                val todayArticle by remember(todayStudyDateKey) {
+                    app.repository.observeTodayArticle(System.currentTimeMillis())
+                }.collectAsState(initial = null)
+
+                LaunchedEffect(todayStudyDateKey) {
+                    articleLoading = true
+                    articleError = null
+                    try {
+                        withContext(Dispatchers.IO) {
+                            app.repository.ensureTodayArticle(forceSwap = false)
+                        }
+                    } catch (t: Throwable) {
+                        articleError = t.message ?: "Unable to fetch today's article"
+                    } finally {
+                        articleLoading = false
+                    }
+                }
                 val serviceRunning by UnlockMonitorService.isRunning.collectAsState()
 
                 // Voluntary in-app practice state
@@ -171,6 +202,56 @@ class MainActivity : ComponentActivity() {
                             onExitPractice = {
                                 practiceQueue.clear()
                                 practiceRevealed = false
+                            }
+                        )
+                    }
+
+                    showArticleReader && todayArticle != null -> {
+                        ArticleReaderScreen(
+                            article = todayArticle!!,
+                            swapping = articleLoading,
+                            onBack = { showArticleReader = false },
+                            onToggleRead = { read ->
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        app.repository.setTodayArticleRead(read)
+                                    }
+                                }
+                            },
+                            onSwapArticle = {
+                                scope.launch {
+                                    articleLoading = true
+                                    articleError = null
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            app.repository.ensureTodayArticle(forceSwap = true)
+                                        }
+                                    } catch (t: Throwable) {
+                                        articleError = t.message ?: "Unable to swap article"
+                                    } finally {
+                                        articleLoading = false
+                                    }
+                                }
+                            },
+                            onLookupWord = { word ->
+                                withContext(Dispatchers.IO) {
+                                    app.repository.lookupSpanishWord(word)
+                                }
+                            },
+                            onPrioritizeCard = { cardId ->
+                                withContext(Dispatchers.IO) {
+                                    app.repository.prioritizeExistingCard(cardId)
+                                }
+                            },
+                            onAddCustomCard = { spanish, english, cardType, prioritizeNext ->
+                                withContext(Dispatchers.IO) {
+                                    app.repository.addCustomCard(
+                                        spanishRaw = spanish,
+                                        englishRaw = english,
+                                        cardTypeRaw = cardType,
+                                        prioritizeNext = prioritizeNext
+                                    )
+                                }
                             }
                         )
                     }
@@ -242,6 +323,9 @@ class MainActivity : ComponentActivity() {
                                         serviceRunning = serviceRunning,
                                         hasOverlayPerm = hasOverlayPerm,
                                         hasNotifPerm = hasNotifPerm,
+                                        todayArticle = todayArticle,
+                                        articleLoading = articleLoading,
+                                        articleError = articleError,
                                         onRequestOverlay = {
                                             val intent = Intent(
                                                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -301,10 +385,33 @@ class MainActivity : ComponentActivity() {
                                             context.startActivity(
                                                 Intent(context, ReviewGateActivity::class.java)
                                             )
+                                        },
+                                        onOpenArticle = { showArticleReader = true },
+                                        onSwapArticle = {
+                                            scope.launch {
+                                                articleLoading = true
+                                                articleError = null
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        app.repository.ensureTodayArticle(forceSwap = true)
+                                                    }
+                                                } catch (t: Throwable) {
+                                                    articleError = t.message ?: "Unable to fetch article"
+                                                } finally {
+                                                    articleLoading = false
+                                                }
+                                            }
+                                        },
+                                        onToggleArticleRead = { read ->
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    app.repository.setTodayArticleRead(read)
+                                                }
+                                            }
                                         }
                                     )
                                     1 -> StatsScreen(
-                                        refreshKey = resumeTick + stats.totalReviewsToday,
+                                        refreshKey = resumeTick + stats.totalReviewsToday + (if (todayArticle?.isRead == true) 1 else 0),
                                         onLoadStats = {
                                             withContext(Dispatchers.IO) {
                                                 app.repository.loadStatistics()
@@ -359,12 +466,18 @@ private fun HomeDashboard(
     serviceRunning: Boolean,
     hasOverlayPerm: Boolean,
     hasNotifPerm: Boolean,
+    todayArticle: DailyArticleEntity?,
+    articleLoading: Boolean,
+    articleError: String?,
     onRequestOverlay: () -> Unit,
     onRequestNotifications: () -> Unit,
     onToggleService: (Boolean) -> Unit,
     onStudyTodayQueue: () -> Unit,
     onStartPractice: () -> Unit,
-    onTestGateOverlay: () -> Unit
+    onTestGateOverlay: () -> Unit,
+    onOpenArticle: () -> Unit,
+    onSwapArticle: () -> Unit,
+    onToggleArticleRead: (Boolean) -> Unit
 ) {
     val newRemainingToday = (prefs.config.newCardsPerDay - stats.newIntroducedToday)
         .coerceAtLeast(0)
@@ -455,6 +568,15 @@ private fun HomeDashboard(
             }
         }
 
+        DailyReadCard(
+            article = todayArticle,
+            loading = articleLoading,
+            error = articleError,
+            onRead = onOpenArticle,
+            onSwap = onSwapArticle,
+            onToggleRead = onToggleArticleRead
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -525,6 +647,127 @@ private fun HomeDashboard(
                 .height(48.dp)
         ) {
             Text("Preview Unlock Gate Overlay")
+        }
+    }
+}
+
+@Composable
+private fun DailyReadCard(
+    article: DailyArticleEntity?,
+    loading: Boolean,
+    error: String?,
+    onRead: () -> Unit,
+    onSwap: () -> Unit,
+    onToggleRead: (Boolean) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (article?.isRead == true) {
+                            Icons.Default.CheckCircle
+                        } else {
+                            Icons.Default.MenuBook
+                        },
+                        contentDescription = null,
+                        tint = if (article?.isRead == true) {
+                            Color(0xFF4CD99B)
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    Text(
+                        text = "Daily es-MX Read",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (article != null) {
+                    Text(
+                        text = if (article.isRead) "Done ✓" else "${article.sourceName} · ~${article.estimatedMinutes}m",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (article.isRead) {
+                            Color(0xFF4CD99B)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+
+            when {
+                loading && article == null -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp)
+                        Text(
+                            text = "Finding today's Mexican Spanish article...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                article != null -> {
+                    Text(
+                        text = article.title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onRead,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (article.isRead) "Re-read" else "Read Article")
+                        }
+                        OutlinedButton(
+                            onClick = onSwap,
+                            enabled = !loading
+                        ) {
+                            Text(if (loading) "..." else "Swap")
+                        }
+                        TextButton(onClick = { onToggleRead(!article.isRead) }) {
+                            Text(if (article.isRead) "Undo" else "✓")
+                        }
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = error ?: "No article loaded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = onSwap) {
+                        Text("Retry Fetch")
+                    }
+                }
+            }
         }
     }
 }

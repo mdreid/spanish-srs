@@ -8,12 +8,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [CardEntity::class, ReviewLogEntity::class],
-    version = 2,
+    entities = [CardEntity::class, ReviewLogEntity::class, DailyArticleEntity::class],
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun cardDao(): CardDao
+    abstract fun dailyArticleDao(): DailyArticleDao
 
     companion object {
         private const val DB_NAME = "spanish_srs.db"
@@ -38,8 +39,6 @@ abstract class AppDatabase : RoomDatabase() {
                     END
                     """.trimIndent()
                 )
-                // Disambiguate any legacy duplicate Spanish entries (keeping lowest id canonical)
-                // so the UNIQUE index succeeds without deleting existing cards or review logs.
                 db.execSQL(
                     """
                     UPDATE `cards`
@@ -55,6 +54,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from v2 to v3: adds daily_articles table for
+         * the daily Mexican Spanish reading habit.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_articles` (
+                        `study_date` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `source_name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `summary` TEXT NOT NULL,
+                        `body_text` TEXT NOT NULL,
+                        `word_count` INTEGER NOT NULL,
+                        `fetched_at` INTEGER NOT NULL,
+                        `read_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`study_date`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -66,7 +90,7 @@ abstract class AppDatabase : RoomDatabase() {
                     DB_NAME
                 )
                     .createFromAsset(ASSET_PATH)
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

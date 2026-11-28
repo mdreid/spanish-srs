@@ -162,4 +162,24 @@ interface CardDao {
 
     @Query("SELECT due_at FROM cards WHERE state = 2 AND due_at < :untilMs")
     suspend fun getUpcomingReviewDueTimestamps(untilMs: Long): List<Long>
+
+    @Query(
+        """
+        SELECT * FROM cards
+        WHERE direction = 'es_to_en'
+          AND normalized_key IN (
+              'es_to_en:' || :lowerWord,
+              'es_to_en:el ' || :lowerWord,
+              'es_to_en:la ' || :lowerWord,
+              'es_to_en:los ' || :lowerWord,
+              'es_to_en:las ' || :lowerWord
+          )
+        ORDER BY id ASC
+        LIMIT 1
+        """
+    )
+    suspend fun lookupBySpanishWord(lowerWord: String): CardEntity?
+
+    @Query("UPDATE cards SET initial_rank = 0, due_at = :nowMs WHERE id = :cardId")
+    suspend fun prioritizeCard(cardId: Long, nowMs: Long)
 }

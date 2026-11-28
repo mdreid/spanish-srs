@@ -54,7 +54,9 @@ object StatsCalculator {
         val maturity: MaturityCounts,
         val heatmapDays: List<DayActivity>,      // ordered oldest -> newest (16 weeks)
         val last14Days: List<DayActivity>,       // ordered oldest -> newest (14 days)
-        val upcoming7Days: List<ForecastDay>     // today .. +6d
+        val upcoming7Days: List<ForecastDay>,    // today .. +6d
+        val articlesReadTotal: Int = 0,
+        val readingStreakDays: Int = 0
     )
 
     private const val MAX_COUNTED_ELAPSED_MS = 60_000L
@@ -74,7 +76,8 @@ object StatsCalculator {
         upcomingReviewDueMs: List<Long>,
         nowMs: Long,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        heatmapWeeks: Int = 16
+        heatmapWeeks: Int = 16,
+        readArticleStudyDates: List<String> = emptyList()
     ): StatsSummary {
         val today = studyDateFor(nowMs, zoneId)
         val studyEvents = events.filter { it.source == "gate" || it.source == "practice" }
@@ -209,6 +212,16 @@ object StatsCalculator {
             )
         }
 
+        val readDates = readArticleStudyDates.mapNotNull {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        }.toSet()
+        var readingStreak = 0
+        var readCursor = if (today in readDates) today else today.minusDays(1)
+        while (readCursor in readDates) {
+            readingStreak++
+            readCursor = readCursor.minusDays(1)
+        }
+
         return StatsSummary(
             totalReviews = studyEvents.size,
             reviewsToday = reviewsToday,
@@ -221,7 +234,9 @@ object StatsCalculator {
             maturity = maturity,
             heatmapDays = heatmapDays,
             last14Days = last14Days,
-            upcoming7Days = upcoming7Days
+            upcoming7Days = upcoming7Days,
+            articlesReadTotal = readDates.size,
+            readingStreakDays = readingStreak
         )
     }
 

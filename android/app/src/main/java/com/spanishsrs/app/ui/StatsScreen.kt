@@ -130,6 +130,25 @@ fun StatsScreen(
             )
         }
 
+        // Daily es-MX Reading Streak KPI Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            KpiCard(
+                modifier = Modifier.weight(1f),
+                label = "Reading Streak",
+                value = "${data.readingStreakDays}d",
+                subtitle = "Daily es-MX articles"
+            )
+            KpiCard(
+                modifier = Modifier.weight(1f),
+                label = "Articles Read",
+                value = "${data.articlesReadTotal}",
+                subtitle = "completed"
+            )
+        }
+
         // Calendar Heatmap
         CalendarHeatmapCard(days = data.heatmapDays)
 

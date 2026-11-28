@@ -2,10 +2,14 @@ package com.spanishsrs.app.data.repository
 
 import com.spanishsrs.app.data.db.CardDao
 import com.spanishsrs.app.data.db.CardEntity
+import com.spanishsrs.app.data.db.DailyArticleDao
+import com.spanishsrs.app.data.db.DailyArticleEntity
 import com.spanishsrs.app.data.db.ReviewLogEntity
 import com.spanishsrs.app.data.prefs.GatePreferences
+import com.spanishsrs.app.data.reading.DailyArticleFetcher
 import com.spanishsrs.app.domain.cards.CardTextUtils
 import com.spanishsrs.app.domain.cards.CsvCardParser
+import com.spanishsrs.app.domain.reading.ArticleParser
 import com.spanishsrs.app.domain.srs.FsrsScheduler
 import com.spanishsrs.app.domain.srs.GatePolicy
 import com.spanishsrs.app.domain.srs.Rating
@@ -13,11 +17,14 @@ import com.spanishsrs.app.domain.stats.StatsCalculator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import java.io.Reader
+import java.util.Locale
 
 class SrsRepository(
     private val cardDao: CardDao,
+    private val dailyArticleDao: DailyArticleDao,
     private val preferences: GatePreferences,
-    private val scheduler: FsrsScheduler = FsrsScheduler()
+    private val scheduler: FsrsScheduler = FsrsScheduler(),
+    private val articleFetcher: DailyArticleFetcher = DailyArticleFetcher()
 ) {
     data class DashboardStats(
         val totalCards: Int,
@@ -282,6 +289,55 @@ class SrsRepository(
         preferences.snoozeUntil(nowMs + snoozeMinutes * 60_000L)
     }
 
+    fun currentStudyDateKey(nowMs: Long = System.currentTimeMillis()): String {
+        return StatsCalculator.studyDateFor(nowMs).toString()
+    }
+
+    fun observeTodayArticle(nowMs: Long = System.currentTimeMillis()): Flow<DailyArticleEntity?> {
+        return dailyArticleDao.observeArticleForDate(currentStudyDateKey(nowMs))
+    }
+
+    suspend fun ensureTodayArticle(
+        forceSwap: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ): DailyArticleEntity {
+        val studyDate = currentStudyDateKey(nowMs)
+        val existing = dailyArticleDao.getArticleForDate(studyDate)
+        if (existing != null && !forceSwap) return existing
+
+        val seenUrls = dailyArticleDao.getSeenUrls().toMutableSet()
+        if (existing != null) seenUrls.add(existing.url)
+
+        val fetched = articleFetcher.fetchFreshArticle(
+            studyDate = studyDate,
+            excludedUrls = seenUrls,
+            nowMs = nowMs
+        )
+        dailyArticleDao.upsertArticle(fetched)
+        return fetched
+    }
+
+    suspend fun setTodayArticleRead(
+        read: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        val studyDate = currentStudyDateKey(nowMs)
+        dailyArticleDao.updateReadAt(studyDate, if (read) nowMs else 0L)
+    }
+
+    suspend fun lookupSpanishWord(rawWord: String): CardEntity? {
+        val cleaned = ArticleParser.cleanTappedWord(rawWord).lowercase(Locale.ROOT)
+        if (cleaned.isEmpty()) return null
+        return cardDao.lookupBySpanishWord(cleaned)
+    }
+
+    suspend fun prioritizeExistingCard(
+        cardId: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        cardDao.prioritizeCard(cardId, nowMs)
+    }
+
     suspend fun loadStatistics(
         nowMs: Long = System.currentTimeMillis()
     ): StatsCalculator.StatsSummary {
@@ -301,11 +357,13 @@ class SrsRepository(
         )
         val forecastUntilMs = FsrsScheduler.nextStudyDayRolloverMs(nowMs) + 6L * 86_400_000L
         val upcomingDue = cardDao.getUpcomingReviewDueTimestamps(forecastUntilMs)
+        val readDates = dailyArticleDao.getReadStudyDates()
         return StatsCalculator.compute(
             events = logs,
             maturity = maturity,
             upcomingReviewDueMs = upcomingDue,
-            nowMs = nowMs
+            nowMs = nowMs,
+            readArticleStudyDates = readDates
         )
     }
 

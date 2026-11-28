@@ -92,6 +92,19 @@ CREATE INDEX IF NOT EXISTS `index_review_logs_card_id`
 
 CREATE INDEX IF NOT EXISTS `index_review_logs_reviewed_at`
     ON `review_logs` (`reviewed_at`);
+
+CREATE TABLE IF NOT EXISTS `daily_articles` (
+    `study_date` TEXT NOT NULL,
+    `title` TEXT NOT NULL,
+    `source_name` TEXT NOT NULL,
+    `url` TEXT NOT NULL,
+    `summary` TEXT NOT NULL,
+    `body_text` TEXT NOT NULL,
+    `word_count` INTEGER NOT NULL,
+    `fetched_at` INTEGER NOT NULL,
+    `read_at` INTEGER NOT NULL,
+    PRIMARY KEY(`study_date`)
+);
 """
 
 
@@ -349,7 +362,7 @@ def write_sqlite_db(cards: list[ProcessedCard], output_path: Path) -> None:
             """,
             rows_to_insert,
         )
-        conn.execute("PRAGMA user_version = 2")
+        conn.execute("PRAGMA user_version = 3")
         conn.commit()
     finally:
         conn.close()

@@ -84,7 +84,7 @@ class TestParseApkg(unittest.TestCase):
                 self.assertEqual(empties, 0)
 
                 user_ver = cur.execute("PRAGMA user_version").fetchone()[0]
-                self.assertEqual(user_ver, 2)
+                self.assertEqual(user_ver, 3)
 
                 tables = {
                     r[0]

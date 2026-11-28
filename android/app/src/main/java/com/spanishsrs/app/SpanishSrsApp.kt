@@ -13,6 +13,7 @@ class SpanishSrsApp : Application() {
     val repository: SrsRepository by lazy {
         SrsRepository(
             cardDao = database.cardDao(),
+            dailyArticleDao = database.dailyArticleDao(),
             preferences = preferences,
             scheduler = scheduler
         )
