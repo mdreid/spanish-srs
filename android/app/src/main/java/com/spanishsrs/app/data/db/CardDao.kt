@@ -144,4 +144,22 @@ interface CardDao {
 
     @Insert
     suspend fun insertReviewLog(log: ReviewLogEntity)
+
+    @Query("SELECT * FROM review_logs ORDER BY reviewed_at ASC")
+    suspend fun getAllReviewLogs(): List<ReviewLogEntity>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE state = 0")
+    suspend fun countNewCards(): Int
+
+    @Query("SELECT COUNT(*) FROM cards WHERE state IN (1, 3)")
+    suspend fun countLearningCards(): Int
+
+    @Query("SELECT COUNT(*) FROM cards WHERE state = 2 AND stability < 21.0")
+    suspend fun countYoungCards(): Int
+
+    @Query("SELECT COUNT(*) FROM cards WHERE state = 2 AND stability >= 21.0")
+    suspend fun countMatureCards(): Int
+
+    @Query("SELECT due_at FROM cards WHERE state = 2 AND due_at < :untilMs")
+    suspend fun getUpcomingReviewDueTimestamps(untilMs: Long): List<Long>
 }

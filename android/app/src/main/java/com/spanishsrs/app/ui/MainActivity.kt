@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -217,6 +218,12 @@ class MainActivity : ComponentActivity() {
                                     NavigationBarItem(
                                         selected = selectedTab == 1,
                                         onClick = { selectedTab = 1 },
+                                        icon = { Icon(Icons.Default.BarChart, contentDescription = "Stats") },
+                                        label = { Text("Stats") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = selectedTab == 2,
+                                        onClick = { selectedTab = 2 },
                                         icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
                                         label = { Text("Settings") }
                                     )
@@ -228,8 +235,8 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .padding(innerPadding)
                             ) {
-                                if (selectedTab == 0) {
-                                    HomeDashboard(
+                                when (selectedTab) {
+                                    0 -> HomeDashboard(
                                         stats = stats,
                                         prefs = prefsSnapshot,
                                         serviceRunning = serviceRunning,
@@ -296,8 +303,15 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     )
-                                } else {
-                                    SettingsScreen(
+                                    1 -> StatsScreen(
+                                        refreshKey = resumeTick + stats.totalReviewsToday,
+                                        onLoadStats = {
+                                            withContext(Dispatchers.IO) {
+                                                app.repository.loadStatistics()
+                                            }
+                                        }
+                                    )
+                                    else -> SettingsScreen(
                                         snapshot = prefsSnapshot,
                                         onCardsPerUnlockChange = { v ->
                                             scope.launch { app.preferences.setCardsPerUnlock(v) }

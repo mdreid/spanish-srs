@@ -9,6 +9,7 @@ import com.spanishsrs.app.domain.cards.CsvCardParser
 import com.spanishsrs.app.domain.srs.FsrsScheduler
 import com.spanishsrs.app.domain.srs.GatePolicy
 import com.spanishsrs.app.domain.srs.Rating
+import com.spanishsrs.app.domain.stats.StatsCalculator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import java.io.Reader
@@ -279,6 +280,33 @@ class SrsRepository(
             )
         }
         preferences.snoozeUntil(nowMs + snoozeMinutes * 60_000L)
+    }
+
+    suspend fun loadStatistics(
+        nowMs: Long = System.currentTimeMillis()
+    ): StatsCalculator.StatsSummary {
+        val logs = cardDao.getAllReviewLogs().map {
+            StatsCalculator.ReviewEvent(
+                rating = it.rating,
+                reviewedAtMs = it.reviewedAt,
+                source = it.source,
+                elapsedMs = it.elapsedMs
+            )
+        }
+        val maturity = StatsCalculator.MaturityCounts(
+            newCount = cardDao.countNewCards(),
+            learningCount = cardDao.countLearningCards(),
+            youngCount = cardDao.countYoungCards(),
+            matureCount = cardDao.countMatureCards()
+        )
+        val forecastUntilMs = FsrsScheduler.nextStudyDayRolloverMs(nowMs) + 6L * 86_400_000L
+        val upcomingDue = cardDao.getUpcomingReviewDueTimestamps(forecastUntilMs)
+        return StatsCalculator.compute(
+            events = logs,
+            maturity = maturity,
+            upcomingReviewDueMs = upcomingDue,
+            nowMs = nowMs
+        )
     }
 
     suspend fun markGateSessionCompleted(nowMs: Long = System.currentTimeMillis()) {
