@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Deck files and ETL generated outputs (code-only repo; rebuild via python3 etl/parse_apkg.py)
+*.apkg
+*.db
+etl/raw/
+etl/output/
+android/app/src/main/assets/databases/
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+*.apk
+*.aab

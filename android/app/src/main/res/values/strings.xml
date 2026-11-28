@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Spanish SRS</string>
+    <string name="notification_channel_name">Unlock Gate Monitor</string>
+    <string name="notification_title">Spanish Unlock Gate Active</string>
+    <string name="notification_text">Ready to show a quick flashcard on unlock.</string>
+</resources>

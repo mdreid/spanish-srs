@@ -1,0 +1,551 @@
+package com.spanishsrs.app.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.spanishsrs.app.SpanishSrsApp
+import com.spanishsrs.app.data.db.CardEntity
+import com.spanishsrs.app.data.prefs.GatePreferences
+import com.spanishsrs.app.data.repository.SrsRepository
+import com.spanishsrs.app.domain.srs.GatePolicy
+import com.spanishsrs.app.service.UnlockMonitorService
+import com.spanishsrs.app.ui.theme.SpanishSrsTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val app = application as SpanishSrsApp
+
+        setContent {
+            SpanishSrsTheme {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                var selectedTab by remember { mutableIntStateOf(0) }
+                var showQuickAdd by remember { mutableStateOf(false) }
+                var resumeTick by remember { mutableIntStateOf(0) }
+                var hasOverlayPerm by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+                var hasNotifPerm by remember {
+                    mutableStateOf(
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                    )
+                }
+
+                val notifLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted -> hasNotifPerm = granted }
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            hasOverlayPerm = Settings.canDrawOverlays(context)
+                            resumeTick += 1
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                val prefsSnapshot by app.preferences.snapshotFlow.collectAsState(
+                    initial = GatePreferences.Snapshot(
+                        config = GatePolicy.Config(),
+                        lastGateCompletedMs = 0L,
+                        snoozeUntilMs = 0L
+                    )
+                )
+                val stats by remember(resumeTick) {
+                    app.repository.observeDashboardStats(System.currentTimeMillis())
+                }.collectAsState(
+                    initial = SrsRepository.DashboardStats(0, 0, 0, 0, 0, 0)
+                )
+                val serviceRunning by UnlockMonitorService.isRunning.collectAsState()
+
+                // Voluntary in-app practice state
+                val practiceQueue = remember { mutableStateListOf<CardEntity>() }
+                var practiceTarget by remember { mutableIntStateOf(0) }
+                var practiceCompleted by remember { mutableIntStateOf(0) }
+                var practiceRevealed by remember { mutableStateOf(false) }
+                var practiceShownAtMs by remember { mutableLongStateOf(0L) }
+
+                when {
+                    practiceQueue.isNotEmpty() -> {
+                        val current = practiceQueue.first()
+                        val previews = remember(current.id, current.reps) {
+                            app.repository.previewIntervals(current)
+                        }
+                        ReviewCardScreen(
+                            card = current,
+                            completedCount = practiceCompleted,
+                            targetCount = practiceTarget,
+                            revealed = practiceRevealed,
+                            intervalPreviews = previews,
+                            isGateMode = false,
+                            onReveal = { practiceRevealed = true },
+                            onGrade = { rating ->
+                                val elapsed = System.currentTimeMillis() - practiceShownAtMs
+                                scope.launch {
+                                    val (updated, result) = withContext(Dispatchers.IO) {
+                                        app.repository.recordReview(
+                                            card = current,
+                                            rating = rating,
+                                            source = "practice",
+                                            elapsedMs = elapsed
+                                        )
+                                    }
+                                    practiceQueue.removeAt(0)
+                                    if (result.requeueInSession) {
+                                        practiceQueue.add(updated)
+                                    } else {
+                                        practiceCompleted += 1
+                                    }
+                                    practiceRevealed = false
+                                    practiceShownAtMs = System.currentTimeMillis()
+                                }
+                            },
+                            onExitPractice = {
+                                practiceQueue.clear()
+                                practiceRevealed = false
+                            }
+                        )
+                    }
+
+                    showQuickAdd -> {
+                        QuickAddScreen(
+                            onSaveCard = { spanish, english, cardType, prioritizeNext ->
+                                withContext(Dispatchers.IO) {
+                                    app.repository.addCustomCard(
+                                        spanishRaw = spanish,
+                                        englishRaw = english,
+                                        cardTypeRaw = cardType,
+                                        prioritizeNext = prioritizeNext
+                                    )
+                                }
+                            },
+                            onBack = { showQuickAdd = false }
+                        )
+                    }
+
+                    else -> {
+                        Scaffold(
+                            floatingActionButton = {
+                                if (selectedTab == 0) {
+                                    ExtendedFloatingActionButton(
+                                        onClick = { showQuickAdd = true },
+                                        icon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Add Card"
+                                            )
+                                        },
+                                        text = { Text("Add Card") }
+                                    )
+                                }
+                            },
+                            bottomBar = {
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = selectedTab == 0,
+                                        onClick = { selectedTab = 0 },
+                                        icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+                                        label = { Text("Home") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = selectedTab == 1,
+                                        onClick = { selectedTab = 1 },
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                                        label = { Text("Settings") }
+                                    )
+                                }
+                            }
+                        ) { innerPadding ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                            ) {
+                                if (selectedTab == 0) {
+                                    HomeDashboard(
+                                        stats = stats,
+                                        prefs = prefsSnapshot,
+                                        serviceRunning = serviceRunning,
+                                        hasOverlayPerm = hasOverlayPerm,
+                                        hasNotifPerm = hasNotifPerm,
+                                        onRequestOverlay = {
+                                            val intent = Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}")
+                                            )
+                                            context.startActivity(intent)
+                                        },
+                                        onRequestNotifications = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        },
+                                        onToggleService = { enabled ->
+                                            scope.launch {
+                                                app.preferences.setGateEnabled(enabled)
+                                            }
+                                            if (enabled) {
+                                                UnlockMonitorService.start(context)
+                                            } else {
+                                                UnlockMonitorService.stop(context)
+                                            }
+                                        },
+                                        onStudyTodayQueue = {
+                                            scope.launch {
+                                                val cards = withContext(Dispatchers.IO) {
+                                                    app.repository.fetchTodayQueue()
+                                                }
+                                                if (cards.isNotEmpty()) {
+                                                    practiceQueue.clear()
+                                                    practiceQueue.addAll(cards)
+                                                    practiceTarget = cards.size
+                                                    practiceCompleted = 0
+                                                    practiceRevealed = false
+                                                    practiceShownAtMs = System.currentTimeMillis()
+                                                }
+                                            }
+                                        },
+                                        onStartPractice = {
+                                            scope.launch {
+                                                val cards = withContext(Dispatchers.IO) {
+                                                    app.repository.fetchSessionQueue(
+                                                        requestedCount = 10,
+                                                        allowExtraNew = true
+                                                    )
+                                                }
+                                                if (cards.isNotEmpty()) {
+                                                    practiceQueue.clear()
+                                                    practiceQueue.addAll(cards)
+                                                    practiceTarget = cards.size
+                                                    practiceCompleted = 0
+                                                    practiceRevealed = false
+                                                    practiceShownAtMs = System.currentTimeMillis()
+                                                }
+                                            }
+                                        },
+                                        onTestGateOverlay = {
+                                            context.startActivity(
+                                                Intent(context, ReviewGateActivity::class.java)
+                                            )
+                                        }
+                                    )
+                                } else {
+                                    SettingsScreen(
+                                        snapshot = prefsSnapshot,
+                                        onCardsPerUnlockChange = { v ->
+                                            scope.launch { app.preferences.setCardsPerUnlock(v) }
+                                        },
+                                        onCooldownMinutesChange = { v ->
+                                            scope.launch { app.preferences.setCooldownMinutes(v) }
+                                        },
+                                        onDailyGateCapChange = { v ->
+                                            scope.launch { app.preferences.setDailyGateCap(v) }
+                                        },
+                                        onNewCardsPerDayChange = { v ->
+                                            scope.launch { app.preferences.setNewCardsPerDay(v) }
+                                        },
+                                        onClearSnooze = {
+                                            scope.launch { app.preferences.clearSnooze() }
+                                        },
+                                        onImportCsvUri = { uri ->
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    val stream = context.contentResolver.openInputStream(uri)
+                                                        ?: error("Could not open selected file.")
+                                                    stream.use { input ->
+                                                        InputStreamReader(input, StandardCharsets.UTF_8).use { reader ->
+                                                            app.repository.importCsvCards(reader)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeDashboard(
+    stats: SrsRepository.DashboardStats,
+    prefs: GatePreferences.Snapshot,
+    serviceRunning: Boolean,
+    hasOverlayPerm: Boolean,
+    hasNotifPerm: Boolean,
+    onRequestOverlay: () -> Unit,
+    onRequestNotifications: () -> Unit,
+    onToggleService: (Boolean) -> Unit,
+    onStudyTodayQueue: () -> Unit,
+    onStartPractice: () -> Unit,
+    onTestGateOverlay: () -> Unit
+) {
+    val newRemainingToday = (prefs.config.newCardsPerDay - stats.newIntroducedToday)
+        .coerceAtLeast(0)
+        .coerceAtMost(stats.newBacklog)
+    val todayQueueCount = stats.dueNow + newRemainingToday
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = "Spanish Unlock-Gate SRS",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        if (!hasOverlayPerm || !hasNotifPerm) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Permissions Required",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (!hasOverlayPerm) {
+                        Text(
+                            text = "Grant \"Display over other apps\" so the review card launches reliably on unlock.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(onClick = onRequestOverlay) {
+                            Text("Grant Display Over Other Apps")
+                        }
+                    }
+                    if (!hasNotifPerm) {
+                        Text(
+                            text = "Allow notifications so the minimal foreground monitor service stays alive.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedButton(onClick = onRequestNotifications) {
+                            Text("Allow Notifications")
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Unlock Gate Service",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (serviceRunning) {
+                            "Active — ${prefs.config.cardsPerUnlock} card/unlock, ${prefs.config.cooldownMinutes}m cooldown"
+                        } else {
+                            "Paused — enable to gate phone unlocks"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = serviceRunning,
+                    enabled = hasOverlayPerm,
+                    onCheckedChange = onToggleService
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StatCard(
+                modifier = Modifier.weight(1f),
+                label = "Today's Queue",
+                value = "$todayQueueCount",
+                subtitle = "${stats.dueNow} due · $newRemainingToday new"
+            )
+            StatCard(
+                modifier = Modifier.weight(1f),
+                label = "Gated Today",
+                value = "${stats.gatedToday} / ${prefs.config.dailyGateCap}"
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StatCard(
+                modifier = Modifier.weight(1f),
+                label = "New Today",
+                value = "${stats.newIntroducedToday} / ${prefs.config.newCardsPerDay}"
+            )
+            StatCard(
+                modifier = Modifier.weight(1f),
+                label = "Backlog",
+                value = "${stats.newBacklog}"
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (todayQueueCount > 0) {
+            Button(
+                onClick = onStudyTodayQueue,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Text("Study Today's Queue ($todayQueueCount)")
+            }
+            OutlinedButton(
+                onClick = onStartPractice,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Practice Extra (10 cards)")
+            }
+        } else {
+            Button(
+                onClick = onStartPractice,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Text("Practice Extra (10 cards)")
+            }
+        }
+
+        OutlinedButton(
+            onClick = onTestGateOverlay,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Text("Preview Unlock Gate Overlay")
+        }
+    }
+}
+
+@Composable
+private fun StatCard(
+    modifier: Modifier,
+    label: String,
+    value: String,
+    subtitle: String? = null
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
